@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "qrcode": "^1.5.4",
-    "whatsapp-web.js": "^1.26.0"
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
   }
 }
