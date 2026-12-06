@@ -28,7 +28,7 @@ async function startWhatsApp() {
     version,
     auth: state,
     logger: pino({ level: "silent" }),
-    browser: Browsers.ubuntu("Chrome"),
+    browser: ["Swaminarayan Quiz", "Chrome", "120.0.0"],
     keepAliveIntervalMs: 30000,
     connectTimeoutMs: 60000
   });
