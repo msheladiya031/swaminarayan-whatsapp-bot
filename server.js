@@ -1,8 +1,10 @@
 import http from "node:http";
+import fs from "node:fs";
 import path from "node:path";
 import pino from "pino";
 import QRCode from "qrcode";
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion
@@ -16,6 +18,7 @@ let sock = null;
 let connectionStatus = "starting";
 let connectedUser = "";
 let latestQrDataUrl = "";
+let consecutive405 = 0;
 
 async function startWhatsApp() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -25,7 +28,9 @@ async function startWhatsApp() {
     version,
     auth: state,
     logger: pino({ level: "silent" }),
-    browser: ["Swaminarayan Quiz", "Chrome", "120.0.0"]
+    browser: Browsers.ubuntu("Chrome"),
+    keepAliveIntervalMs: 30000,
+    connectTimeoutMs: 60000
   });
 
   sock.ev.on("creds.update", saveCreds);
@@ -34,12 +39,14 @@ async function startWhatsApp() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
+      consecutive405 = 0;
       connectionStatus = "waiting_qr";
       latestQrDataUrl = await QRCode.toDataURL(qr);
       console.log(`QR ready on port ${PORT}`);
     }
 
     if (connection === "open") {
+      consecutive405 = 0;
       connectionStatus = "connected";
       latestQrDataUrl = "";
       connectedUser = sock.user?.id?.split(":")[0] || "Connected";
@@ -48,11 +55,22 @@ async function startWhatsApp() {
 
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
+      if (code === 405) {
+        consecutive405 += 1;
+        if (consecutive405 >= 3) {
+          console.log("Repeated 405; clearing stale auth_info for fresh QR...");
+          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+          consecutive405 = 0;
+        }
+      } else {
+        consecutive405 = 0;
+      }
+
       const shouldReconnect = code !== DisconnectReason.loggedOut;
       connectionStatus = shouldReconnect ? "reconnecting" : "logged_out";
       console.log("Connection closed, reconnect:", shouldReconnect, "code:", code);
       if (shouldReconnect) {
-        setTimeout(startWhatsApp, 3000);
+        setTimeout(startWhatsApp, 4000);
       }
     }
   });
