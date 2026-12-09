@@ -4,7 +4,6 @@ import path from "node:path";
 import pino from "pino";
 import QRCode from "qrcode";
 import makeWASocket, {
-  Browsers,
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion
@@ -14,13 +13,86 @@ const PORT = Number(process.env.PORT || 3005);
 const BASE_DIR = path.resolve(import.meta.dirname || ".");
 const AUTH_DIR = path.join(BASE_DIR, "auth_info");
 
+const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
+const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
+const REDIS_AUTH_KEY = "quiz:wa_auth_files";
+
 let sock = null;
 let connectionStatus = "starting";
 let connectedUser = "";
 let latestQrDataUrl = "";
 let consecutive405 = 0;
 
+async function kvCmd(...args) {
+  if (!KV_URL || !KV_TOKEN) return null;
+  try {
+    const res = await fetch(KV_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${KV_TOKEN}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(args)
+    });
+    const data = await res.json();
+    return data ? data.result : null;
+  } catch (err) {
+    console.error("Redis error:", err.message);
+    return null;
+  }
+}
+
+async function restoreAuthFromRedis() {
+  if (!KV_URL || !KV_TOKEN) return;
+  const raw = await kvCmd("HGETALL", REDIS_AUTH_KEY);
+  if (!Array.isArray(raw) || raw.length === 0) {
+    console.log("No saved WhatsApp session in Redis.");
+    return;
+  }
+  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  let count = 0;
+  for (let i = 0; i < raw.length; i += 2) {
+    const filename = raw[i];
+    const content = raw[i + 1];
+    if (filename && content && !filename.includes("/") && !filename.includes("\\")) {
+      fs.writeFileSync(path.join(AUTH_DIR, filename), content, "utf-8");
+      count += 1;
+    }
+  }
+  console.log(`Restored ${count} auth files from Upstash Redis.`);
+}
+
+let syncTimer = null;
+function scheduleAuthSyncToRedis() {
+  if (!KV_URL || !KV_TOKEN) return;
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncAuthToRedisNow, 1500);
+}
+
+async function syncAuthToRedisNow() {
+  if (!KV_URL || !KV_TOKEN || !fs.existsSync(AUTH_DIR)) return;
+  try {
+    const files = fs.readdirSync(AUTH_DIR).filter((f) => f.endsWith(".json"));
+    if (!files.length) return;
+    const args = ["HSET", REDIS_AUTH_KEY];
+    for (const f of files) {
+      args.push(f, fs.readFileSync(path.join(AUTH_DIR, f), "utf-8"));
+    }
+    await kvCmd(...args);
+  } catch (err) {
+    console.error("Auth sync error:", err.message);
+  }
+}
+
+async function clearAuthEverywhere() {
+  fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+  if (KV_URL && KV_TOKEN) {
+    await kvCmd("DEL", REDIS_AUTH_KEY);
+  }
+}
+
 async function startWhatsApp() {
+  await restoreAuthFromRedis();
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const { version } = await fetchLatestBaileysVersion();
 
@@ -33,7 +105,10 @@ async function startWhatsApp() {
     connectTimeoutMs: 60000
   });
 
-  sock.ev.on("creds.update", saveCreds);
+  sock.ev.on("creds.update", async () => {
+    await saveCreds();
+    scheduleAuthSyncToRedis();
+  });
 
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -51,6 +126,7 @@ async function startWhatsApp() {
       latestQrDataUrl = "";
       connectedUser = sock.user?.id?.split(":")[0] || "Connected";
       console.log(`WhatsApp Connected as +${connectedUser}!`);
+      await syncAuthToRedisNow();
     }
 
     if (connection === "close") {
@@ -59,7 +135,7 @@ async function startWhatsApp() {
         consecutive405 += 1;
         if (consecutive405 >= 3) {
           console.log("Repeated 405; clearing stale auth_info for fresh QR...");
-          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+          await clearAuthEverywhere();
           consecutive405 = 0;
         }
       } else {
@@ -67,6 +143,9 @@ async function startWhatsApp() {
       }
 
       const shouldReconnect = code !== DisconnectReason.loggedOut;
+      if (code === DisconnectReason.loggedOut) {
+        await clearAuthEverywhere();
+      }
       connectionStatus = shouldReconnect ? "reconnecting" : "logged_out";
       console.log("Connection closed, reconnect:", shouldReconnect, "code:", code);
       if (shouldReconnect) {
@@ -75,6 +154,13 @@ async function startWhatsApp() {
     }
   });
 }
+
+// Periodically sync auth keys to Redis while connected
+setInterval(() => {
+  if (connectionStatus === "connected") {
+    syncAuthToRedisNow();
+  }
+}, 60000);
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/status") {
