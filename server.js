@@ -16,6 +16,7 @@ const AUTH_DIR = path.join(BASE_DIR, "auth_info");
 const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
 const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
 const REDIS_AUTH_KEY = "quiz:wa_auth_files";
+const ADMIN_JID = "919081316787@s.whatsapp.net";
 
 let sock = null;
 let connectionStatus = "starting";
@@ -103,9 +104,28 @@ async function startWhatsApp() {
     browser: ["Swaminarayan Quiz", "Chrome", "120.0.0"],
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    shouldIgnoreJid: () => true,
+    shouldIgnoreJid: (jid) => jid !== ADMIN_JID,
     keepAliveIntervalMs: 30000,
     connectTimeoutMs: 60000
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages }) => {
+    for (const m of messages || []) {
+      if (m.key?.fromMe) continue;
+      if (m.key?.remoteJid !== ADMIN_JID) continue;
+      const text = (
+        m.message?.conversation ||
+        m.message?.extendedTextMessage?.text ||
+        ""
+      ).trim().toLowerCase();
+      if (text === "status") {
+        try {
+          await sock.sendMessage(ADMIN_JID, {
+            text: `🟢 Swaminarayan Quiz WhatsApp Bot Active છે! (+${connectedUser || "919601329787"})`
+          });
+        } catch {}
+      }
+    }
   });
 
   sock.ev.on("creds.update", async () => {
