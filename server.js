@@ -104,15 +104,26 @@ async function startWhatsApp() {
     browser: ["Swaminarayan Quiz", "Chrome", "120.0.0"],
     syncFullHistory: false,
     markOnlineOnConnect: false,
-    shouldIgnoreJid: (jid) => jid !== ADMIN_JID,
+    shouldIgnoreJid: (jid) => !jid || jid.endsWith("@g.us") || jid.endsWith("@broadcast") || jid === "status@broadcast",
     keepAliveIntervalMs: 30000,
     connectTimeoutMs: 60000
   });
 
   sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const m of messages || []) {
+      const rJid = m.key?.remoteJid || "";
+      const altJid = m.key?.remoteJidAlt || "";
+      const pJid = m.key?.participant || "";
+      const pAlt = m.key?.participantAlt || "";
+      if (rJid.endsWith("@g.us")) continue;
+      const isAdmin =
+        rJid === ADMIN_JID ||
+        altJid === ADMIN_JID ||
+        pJid === ADMIN_JID ||
+        pAlt === ADMIN_JID;
+      if (!isAdmin) continue;
       if (m.key?.fromMe) continue;
-      if (m.key?.remoteJid !== ADMIN_JID) continue;
+
       const text = (
         m.message?.conversation ||
         m.message?.extendedTextMessage?.text ||
@@ -120,7 +131,7 @@ async function startWhatsApp() {
       ).trim().toLowerCase();
       if (text === "status") {
         try {
-          await sock.sendMessage(ADMIN_JID, {
+          await sock.sendMessage(rJid, {
             text: `🟢 Swaminarayan Quiz WhatsApp Bot Active છે! (+${connectedUser || "919601329787"})`
           });
         } catch {}
