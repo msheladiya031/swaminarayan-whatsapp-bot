@@ -56,7 +56,10 @@ async function restoreAuthFromRedis() {
     const filename = raw[i];
     const content = raw[i + 1];
     if (filename && content && !filename.includes("/") && !filename.includes("\\")) {
-      fs.writeFileSync(path.join(AUTH_DIR, filename), content, "utf-8");
+      const fullPath = path.join(AUTH_DIR, filename);
+      fs.writeFileSync(fullPath, content, "utf-8");
+      const stat = fs.statSync(fullPath);
+      syncedFileState.set(filename, `${stat.size}:${Math.floor(stat.mtimeMs)}`);
       count += 1;
     }
   }
@@ -64,10 +67,12 @@ async function restoreAuthFromRedis() {
 }
 
 let syncTimer = null;
+const syncedFileState = new Map();
+
 function scheduleAuthSyncToRedis() {
   if (!KV_URL || !KV_TOKEN) return;
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(syncAuthToRedisNow, 1500);
+  syncTimer = setTimeout(syncAuthToRedisNow, 10000);
 }
 
 async function syncAuthToRedisNow() {
@@ -76,16 +81,35 @@ async function syncAuthToRedisNow() {
     const files = fs.readdirSync(AUTH_DIR).filter((f) => f.endsWith(".json"));
     if (!files.length) return;
     const args = ["HSET", REDIS_AUTH_KEY];
+    const pending = [];
     for (const f of files) {
-      args.push(f, fs.readFileSync(path.join(AUTH_DIR, f), "utf-8"));
+      const fullPath = path.join(AUTH_DIR, f);
+      const stat = fs.statSync(fullPath);
+      const sig = `${stat.size}:${Math.floor(stat.mtimeMs)}`;
+      if (syncedFileState.get(f) === sig) continue;
+      const content = fs.readFileSync(fullPath, "utf-8");
+      args.push(f, content);
+      pending.push([f, sig]);
     }
-    await kvCmd(...args);
+    if (pending.length === 0) return;
+    // Chunk HSET calls (max 200 fields per request) to stay lightweight
+    for (let i = 0; i < pending.length; i += 100) {
+      const chunkArgs = ["HSET", REDIS_AUTH_KEY];
+      const base = 2 + i * 2;
+      const end = Math.min(args.length, base + 200);
+      for (let j = base; j < end; j++) chunkArgs.push(args[j]);
+      await kvCmd(...chunkArgs);
+    }
+    for (const [f, sig] of pending) {
+      syncedFileState.set(f, sig);
+    }
   } catch (err) {
     console.error("Auth sync error:", err.message);
   }
 }
 
 async function clearAuthEverywhere() {
+  syncedFileState.clear();
   fs.rmSync(AUTH_DIR, { recursive: true, force: true });
   if (KV_URL && KV_TOKEN) {
     await kvCmd("DEL", REDIS_AUTH_KEY);
@@ -189,12 +213,12 @@ async function startWhatsApp() {
   });
 }
 
-// Periodically sync auth keys to Redis while connected
+// Periodically sync changed auth keys to Redis while connected (every 30 min; skips if unchanged)
 setInterval(() => {
   if (connectionStatus === "connected") {
     syncAuthToRedisNow();
   }
-}, 60000);
+}, 30 * 60 * 1000);
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/status") {
