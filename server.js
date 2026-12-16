@@ -101,6 +101,9 @@ async function startWhatsApp() {
     auth: state,
     logger: pino({ level: "silent" }),
     browser: ["Swaminarayan Quiz", "Chrome", "120.0.0"],
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
+    shouldIgnoreJid: () => true,
     keepAliveIntervalMs: 30000,
     connectTimeoutMs: 60000
   });
